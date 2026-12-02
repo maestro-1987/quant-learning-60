@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
   const groups = ['notes', 'done', 'answers', 'homework', 'extraAnswers'];
-  const valid = k => /^(notes|done|answers|homework):([1-9]|[1-5][0-9]|60)$/.test(k) || /^extraAnswers:([1-9]|[1-5][0-9]|60):[01]$/.test(k);
+  const valid = k => k==='reading:position' || /^(notes|done|answers|homework):([1-9]|[1-5][0-9]|60)$/.test(k) || /^extraAnswers:([1-9]|[1-5][0-9]|60):[01]$/.test(k);
   const empty = () => ({notes:{}, done:{}, answers:{}, homework:{}, extraAnswers:{}, day:1});
   function flatten(s) {
     const out = {};
@@ -16,7 +16,7 @@
   function inflate(fields, day=1) {
     const out = empty(); out.day=day;
     for (const [k,v] of Object.entries(fields)) {
-      if (!valid(k)) continue;
+      if (!valid(k) || k==='reading:position') continue;
       const [g,d,i] = k.split(':');
       if (g==='extraAnswers') (out[g][d] ||= {})[i]=String(v ?? '');
       else out[g][d] = g==='done' ? !!v : String(v ?? '');
@@ -40,11 +40,12 @@
     return next;
   }
   // Conservative three-way merge: combine non-overlapping edits only.
-  function merge(base, local, remote) {
+  function merge(base, local, remote, preferLocal=false) {
+    const fallback=preferLocal?local:remote;
     if(local===remote || local===base)return remote;
     if(remote===base)return local;
     if(typeof local==='boolean')return local || remote;
-    if(typeof base!=='string')return remote;
+    if(typeof base!=='string')return fallback;
     function span(value) {
       let start=0,end=base.length,tail=value.length;
       while(start<end && start<tail && base[start]===value[start])start++;
@@ -52,7 +53,7 @@
       return {start,end,text:value.slice(start,tail)};
     }
     const a=span(local),b=span(remote);
-    if(a.start===b.start || !(a.end<b.start || b.end<a.start))return remote;
+    if(a.start===b.start || !(a.end<b.start || b.end<a.start))return fallback;
     const [first,second]=a.start<b.start?[a,b]:[b,a];
     return base.slice(0,first.start)+first.text+base.slice(first.end,second.start)+second.text+base.slice(second.end);
   }

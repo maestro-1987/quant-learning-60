@@ -1,159 +1,179 @@
 (function () {
   'use strict';
   const C=window.QuantSyncCore, ui=id=>document.getElementById(id);
-  const guestKey='quantlab_60_v1', prefix='quantlab_cloud_v2:';
-  let client, user=null, running=false, timer, generation=0, last=C.flatten(state), seen={}, ready=false;
+  const guestKey='quantlab_60_v1', prefix='quantlab_cloud_v2:', readingField='reading:position';
+  let client,user=null,timer=null,running=null,again=false,generation=0,last=C.flatten(state),seen={},ready=false,channel=null;
+  let touched=false,restored=false,readingTimer=null,suppressScroll=false,failed=false;
   const token=()=>crypto.randomUUID();
-  const parse=(v,fallback)=>{try{return JSON.parse(v) ?? fallback;}catch{return fallback;}};
+  const parse=(v,fallback)=>{try{return JSON.parse(v)??fallback;}catch{return fallback;}};
   const recordKey=k=>prefix+user.id+':'+k;
   const read=k=>parse(localStorage.getItem(recordKey(k)),null);
-  const write=(k,r)=>localStorage.setItem(recordKey(k),JSON.stringify(r));
-  const records=()=>Object.fromEntries(Object.keys(C.flatten(C.empty())).map(k=>[k,read(k)]).filter(([,r])=>r));
-  function status(text) { ui('cloudStatus').textContent=text; ui('syncStatus').textContent=text; }
+  const write=(k,r)=>{const value=JSON.stringify(r);if(localStorage.getItem(recordKey(k))!==value)localStorage.setItem(recordKey(k),value);};
+  const records=()=>Object.fromEntries([...Object.keys(C.flatten(C.empty())),readingField].map(k=>[k,read(k)]).filter(([,r])=>r));
+  function status(text='') {ui('cloudStatus').textContent=text;ui('cloudStatus').hidden=!text;}
   function errorMessage(e) {
-    if (!navigator.onLine || /fetch|network/i.test(e?.message||'')) return '暂时离线：更改已保存在此设备，联网后会重试。';
-    if (/rate|limit/i.test(e?.message||'')) return '请求过于频繁，请稍后重试。';
-    if (/email.*(authorized|not allowed)/i.test(e?.message||'')) return '此邮箱暂未获准接收登录邮件，请联系网站管理员配置邮件服务。';
-    return '云端同步未完成，更改仍保存在此设备。请重试或重新登录。';
+    if(!navigator.onLine || /fetch|network/i.test(e?.message||''))return '暂时离线，联网后自动保存';
+    if(e?.code==='PGRST301' || /jwt|expired/i.test(e?.message||''))return '登录已过期，请重新登录';
+    return '暂未保存到云端，正在自动重试';
   }
-  function schedule() { clearTimeout(timer); timer=setTimeout(sync,1000); }
+  function schedule(){if(timer!==null)return;timer=setTimeout(()=>{timer=null;sync();},700);}
   function saveLocal(next) {
-    if (!user) { localStorage.setItem(guestKey,JSON.stringify(next)); last=C.flatten(next); return; }
-    const flat=C.flatten(next);
-    for (const [k,v] of Object.entries(flat)) if (last[k]!==v) {
-      const old=read(k);
-      const updated=C.edit(old,v,token());
-      if (!old?.pending) {updated.pending.base_version=seen[k] ?? 0;updated.pending.base_value=last[k];}
-      write(k,updated);
+    touched=true;
+    if(!user){localStorage.setItem(guestKey,JSON.stringify(next));last=C.flatten(next);return;}
+    const flat=C.flatten(next);let changed=false;
+    for(const [k,v] of Object.entries(flat))if(last[k]!==v){
+      const old=read(k),updated=C.edit(old,v,token());
+      if(!old?.pending){updated.pending.base_version=seen[k]??0;updated.pending.base_value=last[k];}
+      write(k,updated);changed=true;
     }
-    localStorage.setItem(prefix+user.id+':day',String(next.day));
-    last=flat;
-    status(navigator.onLine?'更改已保存到此设备，等待同步':'离线保存，联网后同步');
-    schedule();
+    const prevDay=Number(localStorage.getItem(prefix+user.id+':day'));
+    localStorage.setItem(prefix+user.id+':day',String(next.day));last=flat;
+    if(prevDay!==next.day)storeReading(0);
+    if(changed || prevDay!==next.day)schedule();
+    if(!navigator.onLine)status('暂时离线，联网后自动保存');
   }
-  window.QuantSync={saveLocal};
-  function activeField() {
-    const el=document.activeElement;
-    const g={note:'notes',answer:'answers',hw:'homework'}[el?.id];
-    if (g) return `${g}:${day}`;
-    if (el?.classList.contains('extraAnswer')) return `extraAnswers:${day}:${el.dataset.index}`;
+  function storeReading(ratio){
+    if(!user)return;
+    const value=JSON.stringify({day,ratio:Math.max(0,Math.min(1,ratio||0))});
+    const r=read(readingField);
+    if((r?.pending?.value??r?.value)!==value)write(readingField,C.edit(r,value,token()));
+  }
+  function noteReading(){
+    if(suppressScroll)return;touched=true;
+    if(!user)return;
+    const height=Math.max(1,(document.documentElement?.scrollHeight||0)-(window.innerHeight||0));
+    storeReading(Math.round(Math.min(1,(window.scrollY||0)/height)*100)/100);schedule();
+  }
+  window.QuantSync={saveLocal,noteReading,flush:()=>sync()};
+  function activeField(){
+    const el=document.activeElement,g={note:'notes',answer:'answers',hw:'homework'}[el?.id];
+    if(g)return `${g}:${day}`;
+    if(el?.classList.contains('extraAnswer'))return `extraAnswers:${day}:${el.dataset.index}`;
     return null;
   }
-  function project(force=false) {
-    if (!user) return;
-    const flat=C.flatten(C.empty()), all=records(), focused=force?null:activeField();
-    for (const [k,r] of Object.entries(all)) flat[k]=r.pending?r.pending.value:r.value;
-    if(focused) flat[focused]=C.flatten(state)[focused];
-    for (const k of Object.keys(flat)) if(k!==focused) seen[k]=all[k]?.version||0;
-    const before=C.flatten(state);
-    state=C.inflate(flat,day); last=flat;
-    if(force) render();
+  function project(force=false){
+    if(!user)return;
+    const flat=C.flatten(C.empty()),all=records(),focused=force?null:activeField();
+    for(const [k,r] of Object.entries(all))if(k!==readingField)flat[k]=r.pending?r.pending.value:r.value;
+    if(focused)flat[focused]=C.flatten(state)[focused];
+    for(const k of Object.keys(flat))if(k!==focused)seen[k]=all[k]?.version||0;
+    const before=C.flatten(state);state=C.inflate(flat,day);last=flat;
+    if(force)render();
     else {
-      for(const [id,g] of Object.entries({note:'notes',answer:'answers',hw:'homework'})) {
-        const k=`${g}:${day}`; if(k!==focused && ui(id) && before[k]!==flat[k]) ui(id).value=flat[k];
+      for(const [id,g] of Object.entries({note:'notes',answer:'answers',hw:'homework'})){
+        const k=`${g}:${day}`;if(k!==focused && ui(id) && before[k]!==flat[k])ui(id).value=flat[k];
       }
-      document.querySelectorAll('.extraAnswer').forEach(el=>{
-        const k=`extraAnswers:${day}:${el.dataset.index}`;
-        if(k!==focused && before[k]!==flat[k]) el.value=flat[k];
-      });
-      catalog(); ui('complete').textContent=state.done[day]?'取消完成标记':'标记本课完成 ✓';
+      document.querySelectorAll('.extraAnswer').forEach(el=>{const k=`extraAnswers:${day}:${el.dataset.index}`;if(k!==focused && before[k]!==flat[k])el.value=flat[k];});
+      if(Object.keys(flat).some(k=>k.startsWith('done:') && before[k]!==flat[k]))catalog();
+      ui('complete').textContent=state.done[day]?'取消完成标记':'标记本课完成 ✓';
     }
-    showConflicts(all);
   }
-  function archive(field,r,reason='自动合并前的版本') {
+  function archive(field,r,reason='自动保留版本'){
     const key=prefix+user.id+':conflict-backup:'+field+':'+(r.pending?.token||token());
     if(!localStorage.getItem(key))localStorage.setItem(key,JSON.stringify({field,...r,reason,savedAt:new Date().toISOString()}));
   }
-  function resolve(field,r) {
+  function resolve(field,r){
     if(!r?.pending || !r.conflict)return r;
-    archive(field,r);
+    if(field!==readingField)archive(field,r);
     const remote=r.conflict;
-    const value=C.merge(r.pending.base_value,r.pending.value,remote.value);
+    const value=field===readingField?r.pending.value:C.merge(r.pending.base_value,r.pending.value,remote.value,true);
     const next={value:remote.value,version:remote.version};
     if(value!==remote.value)next.pending={value,base_version:remote.version,base_value:remote.value,token:token()};
     return next;
   }
-  function showConflicts() {
-    // Compatibility with old clients: never interrupt learning with conflict prompts.
-    ui('conflictAlert').hidden=true;
-    return 0;
+  function archives(){
+    const result=[];
+    for(let i=0;i<localStorage.length && result.length<30;i++){
+      const k=localStorage.key(i);
+      if(!k.startsWith(prefix+user.id+':conflict-backup:') && !k.startsWith(prefix+user.id+':legacy-backup:'))continue;
+      const r=parse(localStorage.getItem(k),null);if(!r || r.cloudSaved || !C.valid(r.field))continue;
+      result.push({id:k.slice((prefix+user.id+':').length),field:r.field,payload:r});
+    }
+    return result;
   }
-  ui('versionHistory').onclick=()=>{
-    const host=ui('syncConflicts');host.replaceChildren();
-    const items=[];
-    for(let i=0;i<localStorage.length;i++){
-      const key=localStorage.key(i);
-      if(key.startsWith(prefix+user.id+':conflict-backup:') || key.startsWith(prefix+user.id+':legacy-backup:')){
-        const r=parse(localStorage.getItem(key),null);if(r && C.valid(r.field))items.push(r);
-      }
+  function migrateGuest(){
+    const ownerKey='quantlab_guest_owner_v3',owner=localStorage.getItem(ownerKey),doneKey=prefix+user.id+':guest-import-v3';
+    if(owner && owner!==user.id || localStorage.getItem(doneKey))return;
+    // Claim once, preventing another account on this browser from receiving these notes.
+    localStorage.setItem(ownerKey,user.id);
+    const guest=C.flatten(parse(localStorage.getItem(guestKey),C.empty()));
+    for(const [k,v] of Object.entries(guest)){
+      if(v==='' || v===false)continue;
+      const r=read(k),current=r?.pending?.value??r?.value;
+      if(current===v)continue;
+      if(r)archive(k,{...r,pending:{value:v,token:token()}},'旧学习记录');
+      else write(k,C.edit(r,v,token()));
     }
-    items.sort((a,b)=>(b.savedAt||'').localeCompare(a.savedAt||''));
-    const note=document.createElement('p');note.textContent=items.length?'此设备保留的版本（最近 50 项；完整记录可导出备份）。恢复后会自动同步。':'此设备暂无历史版本。';host.append(note);
-    for(const r of items.slice(0,50)){
-      const section=document.createElement('section');section.className='sync-conflict';
-      const heading=document.createElement('h3');heading.textContent=`第 ${r.field.split(':')[1]} 课 · ${r.field.split(':')[0]} · ${r.savedAt?new Date(r.savedAt).toLocaleString():'旧记录'}`;
-      section.append(heading);
-      const values=[r.pending?.value,r.value,r.conflict?.value].filter((v,i,a)=>v!==undefined && a.indexOf(v)===i);
-      for(const value of values){
-        const pre=document.createElement('pre');pre.textContent=String(value);
-        const button=document.createElement('button');button.textContent='恢复此版本';
-        button.onclick=()=>{const current=read(r.field);if(current)archive(r.field,current,'恢复历史前的版本');write(r.field,C.edit(current,value,token()));project(true);schedule();button.textContent='已恢复，等待同步';button.disabled=true;};
-        section.append(pre,button);
-      }
-      host.append(section);
-    }
-  };
-  async function exchange(expectedUser,epoch) {
-    if(user?.id!==expectedUser || generation!==epoch)return;
+    localStorage.setItem(doneKey,'1');
+  }
+  function restoreReading(){
+    if(restored)return;restored=true;
+    if(touched || location.hash)return;
+    const r=read(readingField),pos=parse(r?.pending?.value??r?.value,null);
+    if(!pos || !Number.isInteger(pos.day) || pos.day<1 || pos.day>60)return;
+    day=pos.day;project(true);localStorage.setItem(prefix+user.id+':day',String(day));
+    suppressScroll=true;
+    setTimeout(()=>{
+      const height=Math.max(0,(document.documentElement?.scrollHeight||0)-(window.innerHeight||0));
+      window.scrollTo?.(0,height*Math.max(0,Math.min(1,Number(pos.ratio)||0)));
+      setTimeout(()=>{suppressScroll=false;},250);
+    },0);
+  }
+  async function exchange(uid,epoch){
+    if(user?.id!==uid || generation!==epoch)return;
     for(const [k,r] of Object.entries(records()))if(r.conflict)write(k,resolve(k,r));
-    const all=records(), sent={};
-    for(const [k,r] of Object.entries(all)) if(r.pending && !r.conflict) sent[k]={...r.pending};
+    const sent={};for(const [k,r] of Object.entries(records()))if(r.pending)sent[k]={...r.pending};
     const changes=Object.entries(sent).map(([field,p])=>({field,value:p.value,base_version:p.base_version}));
-    status('正在同步…');
-    const {data,error}=await client.rpc('quant_sync',{p_changes:changes}).abortSignal(AbortSignal.timeout(20000));
+    const batch=archives();
+    const {data,error}=await client.rpc('quant_sync_v3',{p_changes:changes,p_archives:batch}).abortSignal(AbortSignal.timeout(20000));
     if(error)throw error;
-    if(user?.id!==expectedUser || generation!==epoch)return;
-    if(!data || !Array.isArray(data.rows) || !Array.isArray(data.conflicts))throw Error('Invalid response');
+    if(user?.id!==uid || generation!==epoch)return;
+    if(!Array.isArray(data?.rows) || !Array.isArray(data?.conflicts))throw Error('Invalid response');
+    for(const id of data.archived||[]){const key=prefix+uid+':'+id,r=parse(localStorage.getItem(key),null);if(r)localStorage.setItem(key,JSON.stringify({...r,cloudSaved:true}));}
     const rejected=new Set(data.conflicts);
-    for(const remote of data.rows) {
-      if(!C.valid(remote.field))continue;
-      write(remote.field,resolve(remote.field,C.reconcile(read(remote.field),remote,sent[remote.field],rejected.has(remote.field))));
+    for(const remote of data.rows)if(C.valid(remote.field)){
+      const current=read(remote.field);
+      // Own accepted revision becomes the editing base even while its textarea is focused.
+      if(sent[remote.field] && !rejected.has(remote.field))seen[remote.field]=remote.version;
+      write(remote.field,resolve(remote.field,C.reconcile(current,remote,sent[remote.field],rejected.has(remote.field))));
     }
-    project(); ready=true; ui('mergeLocal').disabled=false;
-    const current=records(), conflicts=showConflicts(current);
-    const pending=Object.values(current).some(r=>r.pending && !r.conflict);
-    status(pending?'新更改等待同步':'已同步 · '+new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}));
-    if(pending)schedule();
+    if(!ready){migrateGuest();ready=true;}
+    project();restoreReading();failed=false;status();
+    if(Object.values(records()).some(r=>r.pending) || archives().length)schedule();
   }
-  async function sync() {
-    if(!user || !client || running)return;
-    if(!navigator.onLine){status('离线保存，联网后同步');return;}
-    running=true;
-    const uid=user.id, epoch=generation;
-    try {
-      if(navigator.locks)await navigator.locks.request('quant-sync:'+uid,()=>exchange(uid,epoch));
-      else await exchange(uid,epoch);
-    } catch(e) { if(generation===epoch)status(errorMessage(e)); }
-    finally { running=false; }
+  function sync(){
+    if(!user || !client)return Promise.resolve();
+    if(running){again=true;return running;}
+    if(!navigator.onLine){status('暂时离线，联网后自动保存');return Promise.resolve();}
+    const uid=user.id,epoch=generation;
+    running=(async()=>{
+      try{if(navigator.locks)await navigator.locks.request('quant-sync:'+uid,()=>exchange(uid,epoch));else await exchange(uid,epoch);}
+      catch(e){if(generation===epoch){failed=true;status(errorMessage(e));}}
+      finally{running=null;if(again){again=false;schedule();}}
+    })();
+    return running;
   }
-  function setAccount(next) {
+  function setAccount(next){
     if(next?.id===user?.id)return;
-    generation++; clearTimeout(timer); ready=false; seen={}; user=next;
-    ui('loginForm').hidden=!!user; ui('accountPanel').hidden=!user;
-    ui('mergeLocal').disabled=true; ui('syncConflicts').replaceChildren(); ui('conflictAlert').hidden=true;
-    if(user) {
+    generation++;clearTimeout(timer);timer=null;ready=false;seen={};restored=false;
+    if(channel){client.removeChannel(channel);channel=null;}
+    user=next;ui('loginForm').hidden=!!user;ui('accountPanel').hidden=!user;
+    ui('authIntro').hidden=!!user;ui('syncTitle').textContent=user?'账号':'登录';
+    ui('syncOpen').textContent=user?user.email:'登录';
+    ui('saveHint').textContent=user?'笔记、作业和回答会自动保存':'登录后，笔记、作业和回答将自动保存到云端';
+    status();
+    if(user){
       ui('accountEmail').textContent=user.email||'已登录';
       day=Math.max(1,Math.min(60,Number(localStorage.getItem(prefix+user.id+':day'))||day));
-      project(true); status('读取云端记录…'); setTimeout(sync,0);
-    } else {
-      state=parse(localStorage.getItem(guestKey),C.empty());
-      day=Math.max(1,Math.min(60,Number(state.day)||1)); last=C.flatten(state); render(); status('未登录 · 本地保存');
+      project(true);
+      if(client.channel)channel=client.channel('learning:'+user.id).on('postgres_changes',{event:'*',schema:'public',table:'quant_learning_fields',filter:'user_id=eq.'+user.id},()=>schedule()).subscribe(s=>{if(s==='SUBSCRIBED')schedule();});
+      setTimeout(sync,0);
+    }else{
+      state=parse(localStorage.getItem(guestKey),C.empty());day=Math.max(1,Math.min(60,Number(state.day)||1));last=C.flatten(state);render();
     }
   }
   ui('syncOpen').onclick=()=>ui('syncDialog').showModal();
   ui('syncClose').onclick=()=>ui('syncDialog').close();
-  ui('conflictAlert').onclick=()=>ui('syncDialog').showModal();
-  ui('syncNow').onclick=sync;
   let authMode='login', recovering=false;
   function authMessage(e) {
     const code=e?.code||'', message=e?.message||'';
@@ -214,70 +234,41 @@
     }catch(e){ui('resetMessage').textContent=authMessage(e);}
     finally{ui('savePassword').disabled=false;}
   };
-  ui('signOut').onclick=async()=>{
-    await sync();
-    const pending=Object.values(records()).some(r=>r.pending);
-    if(pending && !confirm('仍有更改未同步。退出后草稿会留在此设备，重新登录同一账号可继续同步。确定退出？'))return;
-    const {error}=await client.auth.signOut({scope:'local'});
-    if(error){status('退出未完成，请重试。');return;}
-    setAccount(null);
-  };
-  ui('mergeLocal').onclick=()=>{
-    if(!user || !ready)return;
-    const guest=parse(localStorage.getItem(guestKey),C.empty()), fields=C.flatten(guest);
 
-    let skipped=0;
-    for(const [k,v] of Object.entries(fields)) {
-      if(v==='' || v===false)continue;
-      const r=read(k), current=r?.pending?r.pending.value:r?.value;
-      if(current===v)continue;
-      if(r?.pending){ // Do not replace a newer unsynced account draft with a legacy guest note.
-        localStorage.setItem(prefix+user.id+':legacy-backup:'+token(),JSON.stringify({field:k,value:v}));
-        skipped++;
-        continue;
+  ui('signOut').onclick=async()=>{
+    const button=ui('signOut');button.disabled=true;
+    try{
+      await sync();
+      if(user && (Object.values(records()).some(r=>r.pending) || archives().length))await sync();
+      if(user && (Object.values(records()).some(r=>r.pending) || archives().length)){
+        status('更改尚未上传，请联网后再退出');return;
       }
-      if(r && r.value!=='' && r.value!==false){archive(k,{...r,pending:{value:v,token:token()}},'合并旧记录');continue;}
-      write(k,C.edit(r,v,token()));
-    }
-    project(true); schedule();
-    status('旧记录已处理，不同内容已保存在此设备版本历史');
+      const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;setAccount(null);ui('syncDialog').close();
+    }catch(e){status('暂时无法退出，请重试');}finally{button.disabled=false;}
   };
-  ui('exportAccount').onclick=()=>{
-    const history=[];
-    for(let i=0;i<localStorage.length;i++){
-      const k=localStorage.key(i);
-      if(k.startsWith(prefix+user.id+':conflict-backup:') || k.startsWith(prefix+user.id+':legacy-backup:')) history.push(parse(localStorage.getItem(k),{}));
-    }
-    download('量化研习所-云端与草稿备份.json',JSON.stringify({account:user?.email,records:records(),history,learning:state},null,2),'application/json');
-  };
-  window.addEventListener('online',sync);
-  window.addEventListener('focus',sync);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync();});
-  document.addEventListener('focusout',()=>setTimeout(()=>{if(user)project();},0));
-  window.addEventListener('storage',e=>{
-    if(user && e.key?.startsWith(prefix+user.id+':')){project();schedule();}
-  });
+  window.addEventListener('online',()=>sync());
+  window.addEventListener('offline',()=>{if(user)status('暂时离线，联网后自动保存');});
+  window.addEventListener('focus',()=>sync());
+  window.addEventListener('pagehide',()=>{noteReading();sync();});
+  window.addEventListener('scroll',()=>{
+    if(suppressScroll || !user)return;
+    clearTimeout(readingTimer);readingTimer=setTimeout(noteReading,800);
+  },{passive:true});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)noteReading();sync();});
+  document.addEventListener('focusout',()=>{setTimeout(()=>{if(user)project();},0);sync();});
+  window.addEventListener('storage',e=>{if(user && e.key?.startsWith(prefix+user.id+':')){project();schedule();}});
   setInterval(()=>{if(!document.hidden)sync();},15000);
   const config=window.QUANT_SYNC_CONFIG;
-  if(!config?.url || !config?.publishableKey || !window.supabase) {
-    ui('sendLink').disabled=true;
-    ui('loginMessage').textContent='云端服务尚未配置完成。目前仍可本地学习和导出备份。';
-    status('本地保存 · 云端待配置'); return;
-  }
+  if(!config?.url || !config?.publishableKey || !window.supabase){ui('sendLink').disabled=true;ui('loginMessage').textContent='服务暂时不可用，请稍后重试';return;}
   client=window.supabase.createClient(config.url,config.publishableKey,{auth:{storageKey:'quantlab_auth_v2',persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
   client.auth.onAuthStateChange((_event,session)=>{
-    // Run outside the SDK auth lock; no Supabase requests inside this callback.
     setTimeout(()=>{
       setAccount(session?.user||null);
-      if(_event==='PASSWORD_RECOVERY') {
-        recovering=true;ui('loginForm').hidden=true;ui('accountPanel').hidden=true;
-        ui('passwordResetForm').hidden=false;
+      if(_event==='PASSWORD_RECOVERY'){
+        recovering=true;ui('loginForm').hidden=true;ui('accountPanel').hidden=true;ui('passwordResetForm').hidden=false;
         if(!ui('syncDialog').open)ui('syncDialog').showModal();
       }
     },0);
   });
-  client.auth.getSession().then(({data,error})=>{
-    if(error){status('登录状态读取失败，请重新登录。');return;}
-    setAccount(data.session?.user||null);
-  });
+  client.auth.getSession().then(({data,error})=>{if(error){status('请重新登录');return;}setAccount(data.session?.user||null);});
 })();
