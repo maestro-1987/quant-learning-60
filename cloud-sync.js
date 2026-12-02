@@ -141,6 +141,7 @@
   function authMessage(e) {
     const code=e?.code||'', message=e?.message||'';
     if(code==='invalid_credentials')return '邮箱或密码不正确。首次使用请先注册；曾使用邮件链接登录，请通过忘记密码设置密码。';
+    if(code==='user_already_exists' || code==='email_exists')return '此邮箱已注册，请直接登录，或使用忘记密码。';
     if(code==='email_not_confirmed')return '请先打开注册确认邮件验证邮箱，再登录。';
     if(code==='weak_password' || /password.*(short|least|weak)/i.test(message))return '密码不符合要求，请使用至少 8 位且不易猜测的密码。';
     if(/rate|limit/i.test(code+' '+message))return '请求过于频繁，请稍后重试。';
@@ -161,7 +162,7 @@
     ui('switchAuth').textContent=next==='login'?'没有账号？注册':'已有账号？登录';
     ui('forgotPassword').hidden=reset;
     ui('loginMessage').textContent='';
-    ui('authHint').textContent=signup?'设置至少 8 位密码。注册后请查收邮箱确认邮件，再使用邮箱和密码登录。':reset?'输入学习账号邮箱，打开邮件中的链接设置新密码。':'手机和电脑使用同一邮箱登录，即可同步学习记录。学习网站账号与 Supabase 管理账号独立。';
+    ui('authHint').textContent=signup?'填写邮箱并设置至少 8 位密码，两次密码须一致。注册成功后直接登录，无需邮件验证。':reset?'输入学习账号邮箱，打开邮件中的链接设置新密码。':'手机和电脑使用同一邮箱登录，即可同步学习记录。学习网站账号与 Supabase 管理账号独立。';
   }
   ui('switchAuth').onclick=()=>mode(authMode==='login'?'signup':'login');
   ui('forgotPassword').onclick=()=>mode('reset');
@@ -180,7 +181,7 @@
       ui('syncPassword').value='';ui('confirmPassword').value='';
       if(authMode==='reset')ui('loginMessage').textContent='如果该邮箱已注册，将收到重置密码邮件。请打开邮件链接继续。';
       else if(result.data?.session){setAccount(result.data.session.user);ui('loginMessage').textContent='登录成功，正在同步学习记录。';}
-      else ui('loginMessage').textContent='请查收邮箱确认邮件。若已有账号，请返回登录，或使用忘记密码。';
+      else ui('loginMessage').textContent='账号未能自动登录，请返回登录页面重试。已有账号可使用忘记密码。';
     }catch(e){ui('loginMessage').textContent=authMessage(e);}
     finally{button.disabled=false;}
   };

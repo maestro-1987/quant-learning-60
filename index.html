@@ -24,5 +24,5 @@ try{document.body.classList.toggle('directory-collapsed',localStorage.getItem('q
 window.updateDirectoryButton=function(){const expanded=mq.matches?document.getElementById('sidebar').classList.contains('open'):!document.body.classList.contains('directory-collapsed');button.textContent=expanded?'收起目录':'展开目录';button.setAttribute('aria-expanded',String(expanded));button.title=button.textContent};
 button.onclick=()=>{if(mq.matches)document.getElementById('sidebar').classList.toggle('open');else{document.body.classList.toggle('directory-collapsed');try{localStorage.setItem('quantlab_directory_collapsed',document.body.classList.contains('directory-collapsed')?'1':'0')}catch(e){}}window.updateDirectoryButton()};mq.addEventListener('change',window.updateDirectoryButton);window.updateDirectoryButton();})();
 </script>
-<script src="sync-config.js"></script><script src="sync-core.js"></script><script src="supabase-2.120.0.js"></script><script src="cloud-sync.js?v=20261202-password"></script>
+<script src="sync-config.js"></script><script src="sync-core.js"></script><script src="supabase-2.120.0.js"></script><script src="cloud-sync.js?v=20261202-direct-signup"></script>
 </body></html>
