@@ -23,7 +23,7 @@
     for (const [k,v] of Object.entries(flat)) if (last[k]!==v) {
       const old=read(k);
       const updated=C.edit(old,v,token());
-      if (!old?.pending) updated.pending.base_version=seen[k] ?? 0;
+      if (!old?.pending) {updated.pending.base_version=seen[k] ?? 0;updated.pending.base_value=last[k];}
       write(k,updated);
     }
     localStorage.setItem(prefix+user.id+':day',String(next.day));
@@ -60,35 +60,52 @@
     }
     showConflicts(all);
   }
-  function showConflicts(all=records()) {
-    const host=ui('syncConflicts'); host.replaceChildren();
-    const entries=Object.entries(all).filter(([,r])=>r.pending && r.conflict);
-    ui('conflictAlert').hidden=!entries.length;
-    for(const [k,r] of entries) {
-      const [g,d,i]=k.split(':'), names={notes:'课堂笔记',homework:'作业',answers:'测验',done:'完成状态',extraAnswers:'测验第'+(Number(i)+2)+'题'};
-      const section=document.createElement('section'); section.className='sync-conflict';
-      const title=document.createElement('h3'); title.textContent=`第${d}课 · ${names[g]}`; section.append(title);
-      const local=document.createElement('pre'), remote=document.createElement('pre');
-      local.textContent='此设备版本：\n'+String(r.pending.value); remote.textContent='云端版本：\n'+String(r.conflict.value);
-      section.append(local,remote);
-      for(const [label,keep] of [['保留此设备版本',true],['使用云端版本',false]]) {
-        const button=document.createElement('button'); button.textContent=label;
-        button.onclick=()=>{
-          const fresh=read(k); if(!fresh?.conflict)return;
-          // Preserve both versions locally before an explicit resolution.
-          localStorage.setItem(prefix+user.id+':conflict-backup:'+token(),JSON.stringify({field:k,...fresh}));
-          const next={value:fresh.conflict.value,version:fresh.conflict.version};
-          if(keep) next.pending={value:fresh.pending.value,base_version:fresh.conflict.version,token:token()};
-          write(k,next); project(true); schedule();
-        };
-        section.append(button);
+  function archive(field,r,reason='自动合并前的版本') {
+    const key=prefix+user.id+':conflict-backup:'+field+':'+(r.pending?.token||token());
+    if(!localStorage.getItem(key))localStorage.setItem(key,JSON.stringify({field,...r,reason,savedAt:new Date().toISOString()}));
+  }
+  function resolve(field,r) {
+    if(!r?.pending || !r.conflict)return r;
+    archive(field,r);
+    const remote=r.conflict;
+    const value=C.merge(r.pending.base_value,r.pending.value,remote.value);
+    const next={value:remote.value,version:remote.version};
+    if(value!==remote.value)next.pending={value,base_version:remote.version,base_value:remote.value,token:token()};
+    return next;
+  }
+  function showConflicts() {
+    // Compatibility with old clients: never interrupt learning with conflict prompts.
+    ui('conflictAlert').hidden=true;
+    return 0;
+  }
+  ui('versionHistory').onclick=()=>{
+    const host=ui('syncConflicts');host.replaceChildren();
+    const items=[];
+    for(let i=0;i<localStorage.length;i++){
+      const key=localStorage.key(i);
+      if(key.startsWith(prefix+user.id+':conflict-backup:') || key.startsWith(prefix+user.id+':legacy-backup:')){
+        const r=parse(localStorage.getItem(key),null);if(r && C.valid(r.field))items.push(r);
+      }
+    }
+    items.sort((a,b)=>(b.savedAt||'').localeCompare(a.savedAt||''));
+    const note=document.createElement('p');note.textContent=items.length?'此设备保留的版本（最近 50 项；完整记录可导出备份）。恢复后会自动同步。':'此设备暂无历史版本。';host.append(note);
+    for(const r of items.slice(0,50)){
+      const section=document.createElement('section');section.className='sync-conflict';
+      const heading=document.createElement('h3');heading.textContent=`第 ${r.field.split(':')[1]} 课 · ${r.field.split(':')[0]} · ${r.savedAt?new Date(r.savedAt).toLocaleString():'旧记录'}`;
+      section.append(heading);
+      const values=[r.pending?.value,r.value,r.conflict?.value].filter((v,i,a)=>v!==undefined && a.indexOf(v)===i);
+      for(const value of values){
+        const pre=document.createElement('pre');pre.textContent=String(value);
+        const button=document.createElement('button');button.textContent='恢复此版本';
+        button.onclick=()=>{const current=read(r.field);if(current)archive(r.field,current,'恢复历史前的版本');write(r.field,C.edit(current,value,token()));project(true);schedule();button.textContent='已恢复，等待同步';button.disabled=true;};
+        section.append(pre,button);
       }
       host.append(section);
     }
-    return entries.length;
-  }
+  };
   async function exchange(expectedUser,epoch) {
     if(user?.id!==expectedUser || generation!==epoch)return;
+    for(const [k,r] of Object.entries(records()))if(r.conflict)write(k,resolve(k,r));
     const all=records(), sent={};
     for(const [k,r] of Object.entries(all)) if(r.pending && !r.conflict) sent[k]={...r.pending};
     const changes=Object.entries(sent).map(([field,p])=>({field,value:p.value,base_version:p.base_version}));
@@ -100,12 +117,12 @@
     const rejected=new Set(data.conflicts);
     for(const remote of data.rows) {
       if(!C.valid(remote.field))continue;
-      write(remote.field,C.reconcile(read(remote.field),remote,sent[remote.field],rejected.has(remote.field)));
+      write(remote.field,resolve(remote.field,C.reconcile(read(remote.field),remote,sent[remote.field],rejected.has(remote.field))));
     }
     project(); ready=true; ui('mergeLocal').disabled=false;
     const current=records(), conflicts=showConflicts(current);
     const pending=Object.values(current).some(r=>r.pending && !r.conflict);
-    status(conflicts?'有不同版本待确认':pending?'新更改等待同步':'已同步 · '+new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}));
+    status(pending?'新更改等待同步':'已同步 · '+new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}));
     if(pending)schedule();
   }
   async function sync() {
@@ -208,7 +225,7 @@
   ui('mergeLocal').onclick=()=>{
     if(!user || !ready)return;
     const guest=parse(localStorage.getItem(guestKey),C.empty()), fields=C.flatten(guest);
-    if(!confirm('将此设备未登录时的笔记、作业和已完成课程合并到当前账号。不同内容会保留两份，等待你确认。继续？'))return;
+
     let skipped=0;
     for(const [k,v] of Object.entries(fields)) {
       if(v==='' || v===false)continue;
@@ -219,12 +236,11 @@
         skipped++;
         continue;
       }
-      const next=C.edit(r,v,token());
-      if(r && r.value!=='' && r.value!==false) next.conflict={value:r.value,version:r.version};
-      write(k,next);
+      if(r && r.value!=='' && r.value!==false){archive(k,{...r,pending:{value:v,token:token()}},'合并旧记录');continue;}
+      write(k,C.edit(r,v,token()));
     }
     project(true); schedule();
-    if(skipped)alert(`有 ${skipped} 项尚未同步的账号草稿，本次未合并对应旧记录。旧记录已保留，请同步完成后再次合并。`);
+    status('旧记录已处理，不同内容已保存在此设备版本历史');
   };
   ui('exportAccount').onclick=()=>{
     const history=[];
