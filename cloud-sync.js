@@ -154,12 +154,12 @@
     return running;
   }
   function setAccount(next){
-    if(next?.id===user?.id)return;
+    if(next?.id===user?.id){user=next;window.QuantProfile?.setUser(next);return;}
     generation++;clearTimeout(timer);timer=null;ready=false;seen={};restored=false;
     if(channel){client.removeChannel(channel);channel=null;}
     user=next;ui('loginForm').hidden=!!user;ui('accountPanel').hidden=!user;
     ui('authIntro').hidden=!!user;ui('syncTitle').textContent=user?'账号':'登录';
-    ui('syncOpen').textContent=user?user.email:'登录';
+    ui('syncOpen').textContent=user?'我的账号':'登录';window.QuantProfile?.setUser(user);
     ui('saveHint').textContent=user?'笔记、作业和回答会自动保存':'登录后，笔记、作业和回答将自动保存到云端';
     status();
     if(user){
@@ -261,6 +261,7 @@
   const config=window.QUANT_SYNC_CONFIG;
   if(!config?.url || !config?.publishableKey || !window.supabase){ui('sendLink').disabled=true;ui('loginMessage').textContent='服务暂时不可用，请稍后重试';return;}
   client=window.supabase.createClient(config.url,config.publishableKey,{auth:{storageKey:'quantlab_auth_v2',persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+  window.QuantProfile?.init(client);
   client.auth.onAuthStateChange((_event,session)=>{
     setTimeout(()=>{
       setAccount(session?.user||null);
