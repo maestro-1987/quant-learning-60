@@ -35,7 +35,7 @@
     const editor=$('note'),start=editor.selectionStart,end=editor.selectionEnd,scroll=editor.scrollTop;
     if(mode==='float'&&!floatingRect){const r=notes.getBoundingClientRect();placeFloat({left:r.left,top:r.top,width:r.width||640,height:r.height||420})}
     noteMode=mode;notes.dataset.mode=mode;
-    dock.hidden=mode!=='closed';dock.setAttribute('aria-expanded',String(mode!=='closed'));toggle.setAttribute('aria-expanded',String(mode!=='closed'));
+    dock.hidden=mode!=='closed';dock.setAttribute('aria-expanded',String(mode!=='closed'));
     $('notesFloat').hidden=mode==='full';iconButton('notesFloat',mode==='float'?'dock':'float',mode==='float'?'固定到底部':'悬浮');$('notesFloat').setAttribute('aria-pressed',String(mode==='float'));
     iconButton('notesFull',mode==='full'?'restore':'full',mode==='full'?'退出全屏':'全屏');iconButton('notesClose','close','收起笔记');$('notesFull').setAttribute('aria-pressed',String(mode==='full'));
     for(const handle of resizers)handle.hidden=!['dock','float'].includes(mode);drag.title='拖动标题栏移动窗口（自动切换悬浮）';
@@ -44,7 +44,7 @@
   }
   function closeDrawers(restore=true){setNoteMode('closed',false);sidebar.classList.remove('open');window.updateDirectoryButton?.();syncPanels();if(restore)returnFocus?.focus()}
   function openNotes(){returnFocus=dock;setNoteMode(noteMode==='closed'?'dock':noteMode)}
-  toggle.addEventListener('click',openNotes);dock.onclick=openNotes;
+  dock.onclick=openNotes;
   $('notesFloat').onclick=()=>setNoteMode(noteMode==='float'?'dock':'float');
   $('notesFull').onclick=()=>{if(noteMode==='full')setNoteMode(beforeFull);else{beforeFull=noteMode;setNoteMode('full')}};
   $('notesClose').onclick=()=>setNoteMode('closed');
@@ -141,5 +141,5 @@
   }
   notes.setAttribute('aria-labelledby','notesHeading');setNoteMode('closed',false);
   mobile.addEventListener('change',()=>{closeDrawers(false);syncPanels()});
-  window.QuantUI={refresh};refresh();
+  window.QuantUI={refresh,openNotes,closeNotes:()=>closeDrawers(false)};refresh();
 })();
