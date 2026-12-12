@@ -41,3 +41,19 @@ pre::selection,pre *::selection,code::selection,code *::selection{background:#c9
 
 /* Open pages and a rising data tile: the Quant Lab symbol. */
 .brand-mark{overflow:hidden}.brand-mark svg{width:100%;height:100%;padding:3px}
+
+/* Notes stay with the lesson; the same editor expands without copying data. */
+@media(min-width:701px){body .layout{grid-template-columns:var(--sidebar-width) minmax(0,1fr)}body.directory-collapsed .layout,body.directory-collapsed.notes-hidden .layout{grid-template-columns:minmax(0,1fr)}}
+.learning-column{min-width:0;width:100%;max-width:1000px;margin:0 auto;padding-bottom:64px}
+.learning-column main{padding-bottom:28px}
+body #notesPane{display:block;position:static;inset:auto;transform:none;width:auto;height:auto;max-height:none;margin:0 48px;padding:24px 28px;border:1px solid var(--line);border-radius:16px;background:#fff;box-shadow:none;overflow:visible;scroll-margin-top:calc(var(--header) + 20px)}
+.notehead{flex-wrap:wrap}.note-actions{display:flex;gap:8px;align-items:center;margin-left:auto}.note-actions button,body #notesClose{font-size:12px;line-height:1.5;padding:7px 11px;border:1px solid var(--line);border-radius:8px;color:var(--teal);background:#f6f8f4}
+body #notesPane #noteTitle{margin:10px 0 18px}
+body #notesPane textarea{display:block;min-height:260px;height:320px;max-height:none;resize:vertical;line-height:1.9;padding:16px;border:1px solid var(--line);border-radius:10px;background:#fcfdfb;font-size:16px}
+body #notesPane textarea:focus{border-color:var(--teal);box-shadow:0 0 0 3px #146a5512}
+body #notesPane[data-mode="float"]{position:fixed;inset:auto auto 24px 50%;transform:translateX(-50%);width:min(760px,calc(100% - 40px));height:min(540px,calc(100dvh - var(--header) - 40px));margin:0;z-index:45;box-shadow:0 16px 70px #172c2b38;display:flex;flex-direction:column;overflow:auto}
+body #notesPane[data-mode="full"]{position:fixed;inset:0;transform:none;width:100%;height:100dvh;max-height:100dvh;margin:0;border:0;border-radius:0;z-index:60;padding:24px max(24px,calc((100vw - 1000px)/2));display:flex;flex-direction:column;overflow:auto}
+body #notesPane[data-mode="float"] textarea,body #notesPane[data-mode="full"] textarea{flex:1;min-height:100px;height:auto;resize:none}
+body #notesPane .foot{margin:12px 0 0}body #notesPane .foot:empty{display:none}
+@media(min-width:701px) and (max-width:1050px){body #notesPane{margin:0 30px}}
+@media(max-width:700px){body #notesPane{margin:0 18px;padding:20px}.learning-column{padding-bottom:36px}body #notesPane[data-mode="float"]{width:calc(100% - 24px);bottom:12px;padding:18px}body #notesPane[data-mode="full"]{padding:18px;padding-bottom:max(18px,env(safe-area-inset-bottom))}.note-actions{gap:5px}.note-actions button,body #notesClose{padding:7px 9px}}
